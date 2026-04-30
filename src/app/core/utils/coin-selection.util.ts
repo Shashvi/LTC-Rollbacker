@@ -20,26 +20,57 @@ import type { Utxo } from '../models/wallet.models';
 //       = 108 × 1 = 108 (witness)
 //     input weight = 272  →  68 vbytes
 //
-//   Per P2WPKH output:
-//     value(8) + scriptLen(1) + OP_0(1) + PUSH20(1) + keyHash(20) = 31 bytes × 4 = 124
-//     output vbytes = 31
+//   Per output:
+//     value(8) + scriptLen_varint(1) + script = (9 + scriptLen) vbytes
+//     P2WPKH  script = OP_0 PUSH20 <20-byte hash>           = 22 bytes → 31 vbytes
+//     P2PKH   script = OP_DUP OP_HASH160 PUSH20 <20> OP_EQ… = 25 bytes → 34 vbytes
+//     P2SH    script = OP_HASH160 PUSH20 <20> OP_EQUAL      = 23 bytes → 32 vbytes
 //
 //   Overhead vbytes = (40 + 2) / 4 = 10.5
 //
-// Summary: vsize = ceil( inputs×68 + outputs×31 + 10.5 )
+// Summary: vsize = ceil( inputs×68 + recipientOut + changeOuts×31 + 10.5 )
+//   where change outputs are always P2WPKH (wallet internal addresses).
 
-export const INPUT_VBYTES    = 68   as const;
-export const OUTPUT_VBYTES   = 31   as const;
-export const BASE_VBYTES     = 10.5 as const;
+export const INPUT_VBYTES         = 68   as const;
+export const OUTPUT_VBYTES        = 31   as const;  // P2WPKH — used for change outputs
+export const BASE_VBYTES          = 10.5 as const;
 
-// ─── Core estimation functions ────────────────────────────────────────────────
+// Script byte lengths for common output types
+export const P2WPKH_SCRIPT_LEN    = 22   as const;  // OP_0 PUSH20 <hash>
+export const P2PKH_SCRIPT_LEN     = 25   as const;  // OP_DUP OP_HASH160 PUSH20 <hash> OP_EQUALVERIFY OP_CHECKSIG
+export const P2SH_SCRIPT_LEN      = 23   as const;  // OP_HASH160 PUSH20 <hash> OP_EQUAL
 
-export function estimateVsize(inputs: number, outputs: number): number {
-  return Math.ceil(inputs * INPUT_VBYTES + outputs * OUTPUT_VBYTES + BASE_VBYTES);
+// Converts a scriptpubkey byte length into the vbyte cost of that output.
+export function outputVbytes(scriptLen: number): number {
+  return 9 + scriptLen; // value(8) + varint scriptLen(1) + script
 }
 
-export function estimateFee(inputs: number, outputs: number, feeRateSatPerVb: number): number {
-  return Math.ceil(estimateVsize(inputs, outputs) * feeRateSatPerVb);
+// ─── Core estimation functions ────────────────────────────────────────────────
+//
+// recipientScriptLen — byte length of the recipient's scriptpubkey.
+// Defaults to P2WPKH (22) for backwards compat; callers that know the address
+// type MUST pass the actual length to avoid fee underestimation on legacy addrs.
+//
+// Change outputs are always P2WPKH (OUTPUT_VBYTES = 31); recipient output size
+// is variable so it is separated out.
+
+export function estimateVsize(
+  inputs:             number,
+  outputs:            number,
+  recipientScriptLen: number = P2WPKH_SCRIPT_LEN,
+): number {
+  const recipientVb = outputVbytes(recipientScriptLen);
+  const changeCount = Math.max(0, outputs - 1);
+  return Math.ceil(inputs * INPUT_VBYTES + recipientVb + changeCount * OUTPUT_VBYTES + BASE_VBYTES);
+}
+
+export function estimateFee(
+  inputs:             number,
+  outputs:            number,
+  feeRateSatPerVb:    number,
+  recipientScriptLen: number = P2WPKH_SCRIPT_LEN,
+): number {
+  return Math.ceil(estimateVsize(inputs, outputs, recipientScriptLen) * feeRateSatPerVb);
 }
 
 // ─── Coin selection result ────────────────────────────────────────────────────
@@ -66,9 +97,10 @@ export interface CoinSelection {
 // would be dust, we collapse to 1 output and donate the excess to the miner.
 
 export function selectUtxos(
-  utxos:           ReadonlyArray<Utxo>,
-  targetAmountSat: number,
-  feeRateSatPerVb: number,
+  utxos:              ReadonlyArray<Utxo>,
+  targetAmountSat:    number,
+  feeRateSatPerVb:    number,
+  recipientScriptLen: number = P2WPKH_SCRIPT_LEN,
 ): CoinSelection {
   if (targetAmountSat <= 0) {
     throw new Error('COIN_SELECTION_INVALID_AMOUNT');
@@ -87,19 +119,18 @@ export function selectUtxos(
     const n = selected.length;
 
     // ── Probe with 2 outputs (recipient + change) ─────────────────────────
-    const fee2      = estimateFee(n, 2, feeRateSatPerVb);
-    const change2   = accumulated - targetAmountSat - fee2;
+    const fee2    = estimateFee(n, 2, feeRateSatPerVb, recipientScriptLen);
+    const change2 = accumulated - targetAmountSat - fee2;
 
     if (accumulated >= targetAmountSat + fee2) {
       if (change2 < DUST_THRESHOLD_SAT) {
         // Change is sub-dust — fold into miner fee and use 1 output.
-        // The tx is smaller without the change output; report the correct vsize.
         return {
-          inputs:      selected,
-          feeSat:      accumulated - targetAmountSat, // all residual → fee
-          changeSat:   0,
-          vsize:       estimateVsize(n, 1),
-          dustFolded:  true,
+          inputs:     selected,
+          feeSat:     accumulated - targetAmountSat,
+          changeSat:  0,
+          vsize:      estimateVsize(n, 1, recipientScriptLen),
+          dustFolded: true,
         };
       }
 
@@ -108,7 +139,7 @@ export function selectUtxos(
         inputs:     selected,
         feeSat:     fee2,
         changeSat:  change2,
-        vsize:      estimateVsize(n, 2),
+        vsize:      estimateVsize(n, 2, recipientScriptLen),
         dustFolded: false,
       };
     }
@@ -127,15 +158,16 @@ export interface MaxSendEstimate {
 }
 
 export function estimateMaxSend(
-  utxos:           ReadonlyArray<Utxo>,
-  feeRateSatPerVb: number,
+  utxos:              ReadonlyArray<Utxo>,
+  feeRateSatPerVb:    number,
+  recipientScriptLen: number = P2WPKH_SCRIPT_LEN,
 ): MaxSendEstimate {
   if (utxos.length === 0) {
     return { amountSat: 0, feeSat: 0, vsize: 0 };
   }
 
   const totalSat = utxos.reduce((s, u) => s + u.valueSat, 0);
-  const vsize    = estimateVsize(utxos.length, 1); // 1 output: sweep, no change
+  const vsize    = estimateVsize(utxos.length, 1, recipientScriptLen);
   const feeSat   = Math.ceil(vsize * feeRateSatPerVb);
 
   return {

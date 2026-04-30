@@ -7,6 +7,8 @@ import {
   estimateMaxSend,
   estimateVsize,
   estimateFee,
+  P2PKH_SCRIPT_LEN,
+  P2WPKH_SCRIPT_LEN,
 } from '../utils/coin-selection.util';
 import type { CoinSelection, MaxSendEstimate } from '../utils/coin-selection.util';
 import { WalletService }       from './wallet.service';
@@ -85,16 +87,33 @@ export class TxBuilderService {
 
   readonly currentFeeRates = computed<FeeRates>(() => this.network.feeRates());
 
+  // ── Recipient script length ───────────────────────────────────────────────
+
+  /**
+   * Returns the scriptpubkey byte length for the given address.
+   * Used to size the recipient output accurately in fee estimation.
+   * Falls back to P2PKH_SCRIPT_LEN (25, the largest common case) when the
+   * address cannot be decoded — guarantees the fee is never underestimated.
+   */
+  recipientScriptLen(address: string): number {
+    try {
+      return bitcoin.address.toOutputScript(address, LITECOIN).length;
+    } catch {
+      return P2PKH_SCRIPT_LEN;
+    }
+  }
+
   // ── Fee quoting ───────────────────────────────────────────────────────────
 
   /**
    * Quick fee preview for the UI without running full coin selection.
-   * Assumes 1 input and 2 outputs (typical send). Underestimates when
-   * more inputs are needed; use the result of buildTransaction for final fee.
+   * Assumes 1 input and 2 outputs (typical send). Pass the recipient address
+   * for an accurate estimate; omit to get a conservative P2PKH-sized estimate.
    */
-  quoteFee(feeRateSatPerVb: number): FeeQuote {
-    const vsize  = estimateVsize(1, 2);
-    return { feeSat: estimateFee(1, 2, feeRateSatPerVb), vsize, satPerVb: feeRateSatPerVb };
+  quoteFee(feeRateSatPerVb: number, recipientAddress?: string): FeeQuote {
+    const scriptLen = recipientAddress ? this.recipientScriptLen(recipientAddress) : P2PKH_SCRIPT_LEN;
+    const vsize     = estimateVsize(1, 2, scriptLen);
+    return { feeSat: estimateFee(1, 2, feeRateSatPerVb, scriptLen), vsize, satPerVb: feeRateSatPerVb };
   }
 
   quoteFeeForSelection(selection: CoinSelection, feeRateSatPerVb: number): FeeQuote {
@@ -105,12 +124,11 @@ export class TxBuilderService {
 
   /**
    * Returns the maximum spendable amount at a given fee rate.
-   * Uses all confirmed UTXOs with a single output (no change).
-   * Call this to populate the "max" button in the send UI, then pass
-   * isMax: true to buildTransaction.
+   * Pass the recipient address so the single sweep output is sized correctly.
    */
-  estimateMaxSend(feeRateSatPerVb: number): MaxSendEstimate {
-    return estimateMaxSend(this.confirmedUtxos(), feeRateSatPerVb);
+  estimateMaxSend(feeRateSatPerVb: number, recipientAddress?: string): MaxSendEstimate {
+    const scriptLen = recipientAddress ? this.recipientScriptLen(recipientAddress) : P2WPKH_SCRIPT_LEN;
+    return estimateMaxSend(this.confirmedUtxos(), feeRateSatPerVb, scriptLen);
   }
 
   // ── buildTransaction ──────────────────────────────────────────────────────
@@ -133,12 +151,14 @@ export class TxBuilderService {
       throw new Error('WALLET_NOT_READY');
     }
 
-    // ── Validate recipient address ─────────────────────────────────────────
+    // ── Validate recipient address & resolve script length ────────────────
+    let recipientScript: Buffer;
     try {
-      bitcoin.address.toOutputScript(toAddress, LITECOIN);
+      recipientScript = bitcoin.address.toOutputScript(toAddress, LITECOIN);
     } catch {
       throw new Error(`INVALID_ADDRESS: ${toAddress}`);
     }
+    const scriptLen = recipientScript.length;
 
     const utxos = this.confirmedUtxos();
 
@@ -152,14 +172,13 @@ export class TxBuilderService {
 
     if (isMax) {
       // Sweep path: consume ALL confirmed UTXOs, single output, no change.
-      const totalIn = utxos.reduce((s, u) => s + u.valueSat, 0);
-      const vsize   = estimateVsize(utxos.length, 1);
-      const feeSat  = Math.ceil(vsize * feeRateSatPerVb);
+      const totalIn  = utxos.reduce((s, u) => s + u.valueSat, 0);
+      const vsize    = estimateVsize(utxos.length, 1, scriptLen);
+      const feeSat   = Math.ceil(vsize * feeRateSatPerVb);
       const sweepAmt = totalIn - feeSat;
 
       if (sweepAmt <= 0) throw new Error('INSUFFICIENT_FUNDS');
 
-      // Override amountSat with the actual sweep amount so the psbt is accurate
       amountSat = sweepAmt;
 
       selection = {
@@ -171,7 +190,7 @@ export class TxBuilderService {
       };
     } else {
       if (amountSat <= 0) throw new Error('INVALID_AMOUNT');
-      selection = selectUtxos(utxos, amountSat, feeRateSatPerVb);
+      selection = selectUtxos(utxos, amountSat, feeRateSatPerVb, scriptLen);
     }
 
     // ── Fetch change address (before building psbt, so we fail fast) ───────

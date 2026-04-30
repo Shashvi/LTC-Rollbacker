@@ -286,19 +286,22 @@ export class SendTransactionComponent implements OnInit {
   });
 
   readonly feeEstimateSat = computed<number>(() => {
-    if (this.isMax()) return this.txBuilder.estimateMaxSend(this.feeRate()).feeSat;
-    const sats  = this.amountSats();
-    const utxos = this.txBuilder.confirmedUtxos();
-    if (sats <= 0 || utxos.length === 0) return this.txBuilder.quoteFee(this.feeRate()).feeSat;
+    const addr  = this.destAddress().trim();
+    const rate  = this.feeRate();
+    if (this.isMax()) return this.txBuilder.estimateMaxSend(rate, addr).feeSat;
+    const sats      = this.amountSats();
+    const utxos     = this.txBuilder.confirmedUtxos();
+    const scriptLen = this.txBuilder.recipientScriptLen(addr);
+    if (sats <= 0 || utxos.length === 0) return this.txBuilder.quoteFee(rate, addr).feeSat;
     try {
-      return selectUtxos(utxos, sats, this.feeRate()).feeSat;
+      return selectUtxos(utxos, sats, rate, scriptLen).feeSat;
     } catch {
-      return this.txBuilder.quoteFee(this.feeRate()).feeSat;
+      return this.txBuilder.quoteFee(rate, addr).feeSat;
     }
   });
 
   readonly maxLtcDisplay = computed(() =>
-    (this.txBuilder.estimateMaxSend(this.feeRate()).amountSat / SATS_PER_LTC).toFixed(8)
+    (this.txBuilder.estimateMaxSend(this.feeRate(), this.destAddress().trim()).amountSat / SATS_PER_LTC).toFixed(8)
   );
 
   readonly totalDisplay = computed(() =>

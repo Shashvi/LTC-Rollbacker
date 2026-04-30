@@ -22,25 +22,11 @@ export const LITECOIN: Network = {
   wif:        0xb0,
 };
 
-// Blockbook REST nodes — kept for reference / future use but not used for active polling.
-export const LTC_BLOCKBOOK_ENDPOINTS: readonly string[] = [
-  'https://ltc1.trezor.io',
-  'https://ltc2.trezor.io',
-];
-
 // Esplora (mempool.space-compatible) endpoint for LTC mainnet.
 // litecoinspace.org is a community-run mempool.space fork; no API key required.
 export const LTC_ESPLORA_ENDPOINTS: readonly string[] = [
   'https://litecoinspace.org',
 ];
-
-// Electrum endpoint kept for broadcasting (most nodes accept it)
-export const LTC_ELECTRUM_BROADCAST = 'https://electrum.ltc.xurious.com' as const;
-
-// LTC block time ≈ 2.5 min. Fee estimation targets (blocks):
-export const FEE_BLOCKS_FAST   = 1  as const;
-export const FEE_BLOCKS_MEDIUM = 3  as const;
-export const FEE_BLOCKS_SLOW   = 6  as const;
 
 export const DUST_THRESHOLD_SAT  = 546 as const;
 export const SATS_PER_LTC        = 100_000_000 as const;

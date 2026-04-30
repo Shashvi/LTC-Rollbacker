@@ -6,13 +6,14 @@ import {
   signal,
 } from '@angular/core';
 
-import { WalletService }        from '../../core/services/wallet.service';
-import { NetworkQueryService }  from '../../core/services/network-query.service';
-import { PendingTxListComponent } from './pending-tx-list.component';
-import { CancelDialogComponent }  from './cancel-dialog.component';
-import type { PendingTx }         from '../../core/models/wallet.models';
-import type { SyncStatus }        from '../../core/models/blockbook.models';
-import { SATS_PER_LTC }           from '../../core/constants/network.const';
+import { WalletService }           from '../../core/services/wallet.service';
+import { NetworkQueryService }     from '../../core/services/network-query.service';
+import { PendingTxListComponent }  from './pending-tx-list.component';
+import { CancelDialogComponent }   from './cancel-dialog.component';
+import { SendTransactionComponent } from './send-transaction.component';
+import type { PendingTx }          from '../../core/models/wallet.models';
+import type { SyncStatus }         from '../../core/models/blockbook.models';
+import { SATS_PER_LTC }            from '../../core/constants/network.const';
 
 // ─── Formatting (pure, module-level) ─────────────────────────────────────────
 
@@ -37,7 +38,7 @@ function truncateAddr(addr: string): string {
   selector: 'app-wallet-dashboard',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [PendingTxListComponent, CancelDialogComponent],
+  imports: [PendingTxListComponent, CancelDialogComponent, SendTransactionComponent],
   template: `
     <div class="h-screen flex flex-col bg-terminal-bg overflow-hidden select-none">
 
@@ -403,6 +404,11 @@ function truncateAddr(addr: string): string {
           (dismissed)="closeCancelDialog()" />
       }
 
+      <!-- ── Send transaction overlay ─────────────────────────────────────────── -->
+      @if (isShowingSend()) {
+        <app-send-transaction (close)="isShowingSend.set(false)" />
+      }
+
     </div>
   `,
 })
@@ -412,7 +418,8 @@ export class WalletDashboardComponent {
   private readonly network   = inject(NetworkQueryService);
 
   // ── Active dialog state ───────────────────────────────────────────────────
-  readonly activeCancelTx = signal<PendingTx | null>(null);
+  readonly activeCancelTx  = signal<PendingTx | null>(null);
+  readonly isShowingSend   = signal(false);
 
   // ── Initialization state ──────────────────────────────────────────────────
   readonly pastedMnemonic    = signal('');
@@ -525,8 +532,7 @@ export class WalletDashboardComponent {
   }
 
   onSend(): void {
-    // Phase 5: SendTransactionComponent — stub
-    console.info('[LTC-ROLLBACKER] Send flow not yet implemented (Phase 5)');
+    this.isShowingSend.set(true);
   }
 
   onReceive(): void {

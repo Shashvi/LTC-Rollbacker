@@ -1,26 +1,24 @@
 use tauri::Manager;
 
-// One generic GET for all Blockbook REST calls. JSON parsing happens in TypeScript.
+// Generic GET for all Esplora REST calls. JSON parsing happens in TypeScript.
 // Keeping network I/O in Rust eliminates CORS entirely (webview → Rust → clearnet).
 #[tauri::command]
 async fn blockbook_get(url: String) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
-        // Neutral user-agent — custom strings trigger Cloudflare bot detection on Trezor nodes
         .user_agent("Mozilla/5.0 (compatible; reqwest/0.12)")
         .build()
         .map_err(|e| e.to_string())?;
 
     let response = client
         .get(&url)
-        .header("Accept", "application/json")
+        .header("Accept", "application/json, text/plain")
         .send()
         .await
         .map_err(|e| format!("NETWORK_ERROR: {e}"))?;
 
     let status = response.status();
     if !status.is_success() {
-        // Surface the HTTP status so the TypeScript bridge rotates endpoints
         return Err(format!("HTTP_{}: {url}", status.as_u16()));
     }
 
@@ -30,32 +28,35 @@ async fn blockbook_get(url: String) -> Result<String, String> {
         .map_err(|e| format!("READ_ERROR: {e}"))
 }
 
-// Broadcast keeps the existing Electrum JSON-RPC path — most public LTC nodes
-// accept it for broadcasting even if we use Blockbook REST for queries.
+// Esplora broadcast: POST /api/tx with raw hex as text/plain body.
+// Returns the broadcast txid as a plain-text string on success.
 #[tauri::command]
-async fn broadcast_tx(hex: String, endpoint: String) -> Result<String, String> {
+async fn esplora_broadcast(url: String, hex: String) -> Result<String, String> {
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .user_agent("ltc-rollbacker/0.1.0")
+        .timeout(std::time::Duration::from_secs(30))
+        .user_agent("Mozilla/5.0 (compatible; reqwest/0.12)")
         .build()
         .map_err(|e| e.to_string())?;
 
-    let payload = serde_json::json!({
-        "jsonrpc": "2.0",
-        "method":  "blockchain.transaction.broadcast",
-        "params":  [hex],
-        "id":      1,
-    });
-
-    client
-        .post(&endpoint)
-        .json(&payload)
+    let response = client
+        .post(&url)
+        .header("Content-Type", "text/plain")
+        .body(hex)
         .send()
         .await
-        .map_err(|e| format!("NETWORK_ERROR: {e}"))?
+        .map_err(|e| format!("NETWORK_ERROR: {e}"))?;
+
+    let status = response.status();
+    let body = response
         .text()
         .await
-        .map_err(|e| format!("READ_ERROR: {e}"))
+        .map_err(|e| format!("READ_ERROR: {e}"))?;
+
+    if !status.is_success() {
+        return Err(format!("BROADCAST_FAILED (HTTP {}): {}", status.as_u16(), body.trim()));
+    }
+
+    Ok(body.trim().to_string())
 }
 
 pub fn run() {
@@ -64,7 +65,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_store::Builder::default().build())
-        .invoke_handler(tauri::generate_handler![blockbook_get, broadcast_tx])
+        .invoke_handler(tauri::generate_handler![blockbook_get, esplora_broadcast])
         .setup(|app| {
             #[cfg(debug_assertions)]
             app.get_webview_window("main")

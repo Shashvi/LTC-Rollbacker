@@ -13,6 +13,7 @@ import type {
   BlockbookFeeEstimate,
   BlockbookTx,
   BlockbookUtxo,
+  BlockbookXpubUtxo,
   FeeRates,
 } from '../models/blockbook.models';
 import { DEFAULT_FEE_RATES } from '../models/blockbook.models';
@@ -52,6 +53,19 @@ export class TauriBridgeService {
 
   async getUtxos(address: string): Promise<BlockbookUtxo[]> {
     return this._get<BlockbookUtxo[]>(`/api/v2/utxo/${address}`);
+  }
+
+  // Fetches UTXOs for all addresses under an xpub in a single request.
+  // Blockbook returns each UTXO with an `address` field for lookup.
+  async getXpubUtxos(xpub: string): Promise<BlockbookXpubUtxo[]> {
+    return this._get<BlockbookXpubUtxo[]>(`/api/v2/utxo/${xpub}`);
+  }
+
+  // Fetches recent transactions for all addresses under an xpub in a single request.
+  async getXpubTransactions(xpub: string, pageSize = 50): Promise<BlockbookAddressDetail> {
+    return this._get<BlockbookAddressDetail>(
+      `/api/v2/xpub/${xpub}?details=txs&pageSize=${pageSize}`,
+    );
   }
 
   /**

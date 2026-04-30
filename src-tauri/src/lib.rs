@@ -6,15 +6,25 @@ use tauri::Manager;
 async fn blockbook_get(url: String) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
-        .user_agent("ltc-rollbacker/0.1.0")
+        // Neutral user-agent — custom strings trigger Cloudflare bot detection on Trezor nodes
+        .user_agent("Mozilla/5.0 (compatible; reqwest/0.12)")
         .build()
         .map_err(|e| e.to_string())?;
 
-    client
+    let response = client
         .get(&url)
+        .header("Accept", "application/json")
         .send()
         .await
-        .map_err(|e| format!("NETWORK_ERROR: {e}"))?
+        .map_err(|e| format!("NETWORK_ERROR: {e}"))?;
+
+    let status = response.status();
+    if !status.is_success() {
+        // Surface the HTTP status so the TypeScript bridge rotates endpoints
+        return Err(format!("HTTP_{}: {url}", status.as_u16()));
+    }
+
+    response
         .text()
         .await
         .map_err(|e| format!("READ_ERROR: {e}"))

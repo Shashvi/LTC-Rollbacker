@@ -3,7 +3,7 @@ import { injectQuery, injectQueryClient }                           from '@tanst
 
 import { TauriBridgeService }   from './tauri-bridge.service';
 import { WalletService }        from './wallet.service';
-import { parseUtxos, extractPendingTxs, mergeUtxos } from '../utils/tx-parser.util';
+import { parseXpubUtxos, extractPendingTxs } from '../utils/tx-parser.util';
 import { DEFAULT_FEE_RATES }    from '../models/blockbook.models';
 import type { FeeRates, NetworkSyncState } from '../models/blockbook.models';
 import type { Utxo, PendingTx } from '../models/wallet.models';
@@ -18,25 +18,6 @@ const MEMPOOL_IDLE_MS   = 120_000;   // 2 min — no pending TXs
 const FEE_STALE_MS      = 300_000;   // 5 min
 const FEE_REFETCH_MS    = 450_000;   // 7.5 min (~3 LTC blocks)
 const QUERY_RETRY       = 2;
-const BATCH_SIZE        = 5;         // concurrent address requests per wave
-const BATCH_DELAY_MS    = 200;       // politeness gap between batched waves
-
-// ─── Batching helper (polite to public nodes) ─────────────────────────────────
-
-async function batchedMap<T>(
-  items: string[],
-  fn:    (item: string) => Promise<T>,
-): Promise<PromiseSettledResult<T>[]> {
-  const results: PromiseSettledResult<T>[] = [];
-  for (let i = 0; i < items.length; i += BATCH_SIZE) {
-    const wave = items.slice(i, i + BATCH_SIZE);
-    results.push(...await Promise.allSettled(wave.map(fn)));
-    if (i + BATCH_SIZE < items.length) {
-      await new Promise<void>(r => setTimeout(r, BATCH_DELAY_MS));
-    }
-  }
-  return results;
-}
 
 // ─── Service ──────────────────────────────────────────────────────────────────
 
@@ -171,58 +152,41 @@ export class NetworkQueryService {
   }
 
   // ── Query functions ───────────────────────────────────────────────────────
+  // Both use xpub-level endpoints: 1 request replaces 40 per-address calls.
+  // This stays within public node rate limits and matches Trezor Suite's own pattern.
 
   private async _fetchAllUtxos(): Promise<Utxo[]> {
-    const addrMap   = this.wallet.addressMap();
-    const addresses = [...addrMap.keys()];
+    const xpub     = this._xpub();
+    const addrMap  = this.wallet.addressMap();
 
-    const results = await batchedMap(
-      addresses,
-      addr => this.bridge.getUtxos(addr),
-    );
+    const raw = await this.bridge.getXpubUtxos(xpub);
+    const { utxos, unknownAddresses } = parseXpubUtxos(raw, addrMap);
 
-    const utxoBatches: Utxo[][] = [];
-
-    results.forEach((result, idx) => {
-      if (result.status !== 'fulfilled' || result.value.length === 0) return;
-      const derived = addrMap.get(addresses[idx]);
-      if (!derived) return;
-      utxoBatches.push(parseUtxos(result.value, derived));
-
-      // Trigger lookahead expansion when UTXOs appear near the current scan edge
+    // Expand lookahead for any address Blockbook found beyond our current window
+    if (unknownAddresses.length > 0) {
       const account = this.wallet.activeAccount();
-      if (!account) return;
-      const chain     = derived.isChange ? 'change' : 'external';
-      const edgeIndex = derived.isChange
-        ? account.changeAddresses.length - 1
-        : account.externalAddresses.length - 1;
-
-      if (derived.index >= edgeIndex - 5) {
-        untracked(() => this.wallet.expandLookahead(chain, derived.index));
+      if (account) {
+        // Determine which chain needs expansion by checking address position
+        const externalEdge = account.externalAddresses.length - 1;
+        const changeEdge   = account.changeAddresses.length - 1;
+        // We can't resolve unknown addresses locally — expand both chains conservatively
+        untracked(() => {
+          this.wallet.expandLookahead('external', externalEdge + unknownAddresses.length);
+          this.wallet.expandLookahead('change',   changeEdge   + unknownAddresses.length);
+        });
       }
-    });
+    }
 
-    return mergeUtxos(utxoBatches);
+    return utxos;
   }
 
   private async _fetchMempoolTxs(): Promise<PendingTx[]> {
-    const addrMap    = this.wallet.addressMap();
-    const addresses  = [...addrMap.keys()];
-    const ownAddrSet = new Set(addresses);
+    const xpub       = this._xpub();
+    const ownAddrSet = new Set(this.wallet.addressMap().keys());
 
-    // Fetch last 5 TXs per address — sufficient to capture pending spends/receives
-    const results = await batchedMap(
-      addresses,
-      addr => this.bridge.getAddressTransactions(addr, 5),
-    );
-
-    const allTxs = results
-      .filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof this.bridge.getAddressTransactions>>> =>
-        r.status === 'fulfilled'
-      )
-      .flatMap(r => r.value.transactions ?? []);
-
-    return extractPendingTxs(allTxs, ownAddrSet);
+    // pageSize=50 captures all recent mempool activity; Blockbook paginates if needed
+    const detail = await this.bridge.getXpubTransactions(xpub, 50);
+    return extractPendingTxs(detail.transactions ?? [], ownAddrSet);
   }
 
   // ── Manual invalidation (e.g. after broadcast) ────────────────────────────

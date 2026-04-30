@@ -11,6 +11,12 @@ export interface BlockbookUtxo {
   coinbase?:     boolean;
 }
 
+// Returned by /api/v2/utxo/{xpub} — same as BlockbookUtxo but includes address field
+export interface BlockbookXpubUtxo extends BlockbookUtxo {
+  address: string;
+  path?:   string;   // relative path from account node, e.g. "m/0/5"
+}
+
 export interface BlockbookVin {
   txid?:      string;
   vout?:      number;

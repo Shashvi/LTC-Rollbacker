@@ -1,4 +1,4 @@
-import type { BlockbookTx, BlockbookUtxo } from '../models/blockbook.models';
+import type { BlockbookTx, BlockbookUtxo, BlockbookXpubUtxo } from '../models/blockbook.models';
 import type { DerivedAddress, PendingTx, TxInput, TxOutput, Utxo } from '../models/wallet.models';
 
 // BIP 125: RBF is signaled when sequence < 0xFFFFFFFE
@@ -22,6 +22,38 @@ export function parseUtxos(
     path:      derivedAddr.path,
     confirmed: u.confirmations > 0,
   }));
+}
+
+/**
+ * Parses UTXOs returned from /api/v2/utxo/{xpub}.
+ * Each UTXO carries an `address` field; we look up the full derivation path
+ * from the local addressMap. Addresses outside our current lookahead window
+ * are collected in `unknownAddresses` so the caller can expand the window.
+ */
+export function parseXpubUtxos(
+  raw:        BlockbookXpubUtxo[],
+  addressMap: ReadonlyMap<string, DerivedAddress>,
+): { utxos: Utxo[]; unknownAddresses: string[] } {
+  const utxos: Utxo[] = [];
+  const unknownAddresses: string[] = [];
+
+  for (const u of raw) {
+    const derived = addressMap.get(u.address);
+    if (!derived) {
+      unknownAddresses.push(u.address);
+      continue;
+    }
+    utxos.push({
+      txid:      u.txid,
+      vout:      u.vout,
+      valueSat:  parseInt(u.value, 10),
+      address:   derived.address,
+      path:      derived.path,
+      confirmed: u.confirmations > 0,
+    });
+  }
+
+  return { utxos, unknownAddresses };
 }
 
 // ─── Pending TX parsing ───────────────────────────────────────────────────────

@@ -22,13 +22,12 @@ export const LITECOIN: Network = {
   wif:        0xb0,
 };
 
-// Public Blockbook REST nodes for LTC mainnet
-export const LTC_BLOCKBOOK_ENDPOINTS = [
+// Public Blockbook REST nodes for LTC mainnet — rotated on any HTTP error.
+// Both are Trezor-operated; xpub-level queries (2 req/cycle) stay well under their rate limit.
+export const LTC_BLOCKBOOK_ENDPOINTS: readonly string[] = [
   'https://ltc1.trezor.io',
   'https://ltc2.trezor.io',
-] as const;
-
-export type BlockbookEndpoint = typeof LTC_BLOCKBOOK_ENDPOINTS[number];
+];
 
 // Electrum endpoint kept for broadcasting (most nodes accept it)
 export const LTC_ELECTRUM_BROADCAST = 'https://electrum.ltc.xurious.com' as const;

@@ -1,4 +1,5 @@
 import type { BlockbookTx, BlockbookUtxo, BlockbookXpubUtxo } from '../models/blockbook.models';
+import type { EsploraUtxo, EsploraTx } from '../models/esplora.models';
 import type { DerivedAddress, PendingTx, TxInput, TxOutput, Utxo } from '../models/wallet.models';
 
 // BIP 125: RBF is signaled when sequence < 0xFFFFFFFE
@@ -127,6 +128,75 @@ export function extractPendingTxs(
     result.push(parsePendingTx(tx, ownAddresses));
   }
 
+  return result;
+}
+
+// ─── Esplora parsers ──────────────────────────────────────────────────────────
+
+export function parseEsploraUtxos(
+  raw:         EsploraUtxo[],
+  derivedAddr: DerivedAddress,
+): Utxo[] {
+  return raw.map(u => ({
+    txid:      u.txid,
+    vout:      u.vout,
+    valueSat:  u.value,
+    address:   derivedAddr.address,
+    path:      derivedAddr.path,
+    confirmed: u.status.confirmed,
+  }));
+}
+
+export function parseEsploraTx(
+  tx:           EsploraTx,
+  ownAddresses: ReadonlySet<string>,
+): PendingTx {
+  const inputs: TxInput[] = tx.vin.map(v => ({
+    txid:     v.txid,
+    vout:     v.vout,
+    sequence: v.sequence,
+    address:  v.prevout?.scriptpubkey_address,
+    valueSat: v.prevout?.value,
+  }));
+
+  const outputs: TxOutput[] = tx.vout.map(v => ({
+    address:  v.scriptpubkey_address ?? 'OP_RETURN',
+    valueSat: v.value,
+  }));
+
+  const rbfEnabled = inputs.some(i => i.sequence < RBF_THRESHOLD);
+
+  const receivedSat = outputs
+    .filter(o => ownAddresses.has(o.address))
+    .reduce((s, o) => s + o.valueSat, 0);
+
+  const spentSat = tx.vin
+    .filter(v => v.prevout?.scriptpubkey_address && ownAddresses.has(v.prevout.scriptpubkey_address))
+    .reduce((s, v) => s + (v.prevout?.value ?? 0), 0);
+
+  return {
+    txid:       tx.txid,
+    feeSat:     tx.fee,
+    valueSat:   receivedSat - spentSat,
+    inputs,
+    outputs,
+    timestamp:  tx.status.block_time != null ? tx.status.block_time * 1000 : Date.now(),
+    rbfEnabled,
+    status:     'pending',
+  };
+}
+
+export function extractEsploraPendingTxs(
+  txs:          EsploraTx[],
+  ownAddresses: ReadonlySet<string>,
+): PendingTx[] {
+  const seen   = new Set<string>();
+  const result: PendingTx[] = [];
+  for (const tx of txs) {
+    if (seen.has(tx.txid)) continue;
+    seen.add(tx.txid);
+    result.push(parseEsploraTx(tx, ownAddresses));
+  }
   return result;
 }
 

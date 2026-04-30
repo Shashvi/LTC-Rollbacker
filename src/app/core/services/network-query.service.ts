@@ -3,10 +3,14 @@ import { injectQuery, injectQueryClient }                           from '@tanst
 
 import { TauriBridgeService }   from './tauri-bridge.service';
 import { WalletService }        from './wallet.service';
-import { parseXpubUtxos, extractPendingTxs } from '../utils/tx-parser.util';
+import {
+  parseEsploraUtxos,
+  extractEsploraPendingTxs,
+  mergeUtxos,
+} from '../utils/tx-parser.util';
 import { DEFAULT_FEE_RATES }    from '../models/blockbook.models';
 import type { FeeRates, NetworkSyncState } from '../models/blockbook.models';
-import type { Utxo, PendingTx } from '../models/wallet.models';
+import type { DerivedAddress, Utxo, PendingTx } from '../models/wallet.models';
 
 // ─── Polling intervals ────────────────────────────────────────────────────────
 
@@ -19,17 +23,40 @@ const FEE_STALE_MS      = 300_000;   // 5 min
 const FEE_REFETCH_MS    = 450_000;   // 7.5 min (~3 LTC blocks)
 const QUERY_RETRY       = 2;
 
+// Active-window scan: only addresses up to current index + gap.
+// Fresh wallet = 6 ext + 6 chg = 12 requests/cycle.
+const SCAN_GAP    = 5;
+const BATCH_SIZE  = 3;
+const BATCH_DELAY = 400;  // ms between waves
+
+async function batchedMap<T>(
+  items: DerivedAddress[],
+  fn:    (item: DerivedAddress) => Promise<T>,
+): Promise<Array<{ addr: DerivedAddress; value: T } | null>> {
+  const out: Array<{ addr: DerivedAddress; value: T } | null> = [];
+  for (let i = 0; i < items.length; i += BATCH_SIZE) {
+    const wave    = items.slice(i, i + BATCH_SIZE);
+    const settled = await Promise.allSettled(wave.map(fn));
+    settled.forEach((r, j) => {
+      out.push(r.status === 'fulfilled' ? { addr: wave[j], value: r.value } : null);
+    });
+    if (i + BATCH_SIZE < items.length) {
+      await new Promise<void>(res => setTimeout(res, BATCH_DELAY));
+    }
+  }
+  return out;
+}
+
 // ─── Service ──────────────────────────────────────────────────────────────────
 
 @Injectable({ providedIn: 'root' })
 export class NetworkQueryService {
 
-  // All injections declared as field initializers — they run in injection context
   private readonly bridge       = inject(TauriBridgeService);
   private readonly wallet       = inject(WalletService);
   private readonly _queryClient = injectQueryClient();
 
-  // ── Sync state surface (consumed by UI status bar) ────────────────────────
+  // ── Sync state surface ────────────────────────────────────────────────────
   readonly syncState = signal<NetworkSyncState>({
     utxoStatus:     'idle',
     mempoolStatus:  'idle',
@@ -38,17 +65,10 @@ export class NetworkQueryService {
     activeEndpoint: '',
   });
 
-  // ── Derived inputs for query keys ─────────────────────────────────────────
-
-  // Stable key: xpub changes only on account switch, triggering a full re-sync.
-  private readonly _xpub = computed(() => this.wallet.activeAccount()?.xpub ?? '');
-
-  // True when pending TXs exist — drives the adaptive mempool poll rate.
+  private readonly _xpub       = computed(() => this.wallet.activeAccount()?.xpub ?? '');
   private readonly _hasPending = computed(() => this.wallet.pendingTxs().length > 0);
 
   // ── Query 1: UTXO sync ────────────────────────────────────────────────────
-  // queryKey is the xpub so it re-fetches on account switch, not on every
-  // lookahead expansion (which would thrash 40+ concurrent requests).
 
   readonly utxoQuery = injectQuery(() => ({
     queryKey:        ['utxos', this._xpub()] as const,
@@ -62,8 +82,6 @@ export class NetworkQueryService {
   }));
 
   // ── Query 2: Mempool polling ──────────────────────────────────────────────
-  // refetchInterval is reactive: when _hasPending() changes, the factory
-  // function re-evaluates and TanStack Query reschedules the next poll.
 
   readonly mempoolQuery = injectQuery(() => ({
     queryKey:        ['mempool', this._xpub()] as const,
@@ -76,19 +94,18 @@ export class NetworkQueryService {
     retryDelay:      (n: number) => Math.min(2_000 * 2 ** n, 30_000),
   }));
 
-  // ── Query 3: Network fee rates ────────────────────────────────────────────
-  // Static key — no address dependency. Refreshes every ~3 LTC blocks.
+  // ── Query 3: Fee rates (Esplora returns sat/vB natively) ──────────────────
 
   readonly feeQuery = injectQuery(() => ({
     queryKey:        ['feeRates'] as const,
-    queryFn:         () => this.bridge.getAllFeeRates(),
+    queryFn:         () => this.bridge.esploraGetFees(),
     staleTime:       FEE_STALE_MS,
     gcTime:          FEE_REFETCH_MS * 2,
     refetchInterval: FEE_REFETCH_MS,
     retry:           QUERY_RETRY,
   }));
 
-  // ── Derived signals for the UI layer ─────────────────────────────────────
+  // ── Derived signals for UI ────────────────────────────────────────────────
 
   readonly feeRates = computed<FeeRates>(
     () => this.feeQuery.data() ?? DEFAULT_FEE_RATES
@@ -102,9 +119,7 @@ export class NetworkQueryService {
     () => this.utxoQuery.isError() || this.mempoolQuery.isError() || this.feeQuery.isError()
   );
 
-  // ── Effects: wire query results back into WalletService signals ───────────
-  // Effects are self-tracking via the injection context; no need to store refs.
-  // untracked() isolates writes so effects cannot re-trigger themselves.
+  // ── Effects: wire results into WalletService ──────────────────────────────
 
   constructor() {
     effect(() => {
@@ -133,7 +148,6 @@ export class NetworkQueryService {
                        : status === 'pending' ? 'syncing'
                        :                        'error',
         }));
-        // Smart upsert: promotes confirmed, preserves cancelled, appends new
         if (txs != null) this.wallet.upsertPendingTxs(txs);
       });
     });
@@ -152,44 +166,63 @@ export class NetworkQueryService {
   }
 
   // ── Query functions ───────────────────────────────────────────────────────
-  // Both use xpub-level endpoints: 1 request replaces 40 per-address calls.
-  // This stays within public node rate limits and matches Trezor Suite's own pattern.
+
+  // Addresses from index 0 up to currentIndex + SCAN_GAP — not the full lookahead.
+  private _scanWindow(): DerivedAddress[] {
+    const account = this.wallet.activeAccount();
+    if (!account) return [];
+    const extEnd = Math.min(account.currentExternalIndex + SCAN_GAP + 1, account.externalAddresses.length);
+    const chgEnd = Math.min(account.currentChangeIndex  + SCAN_GAP + 1, account.changeAddresses.length);
+    return [
+      ...account.externalAddresses.slice(0, extEnd),
+      ...account.changeAddresses.slice(0, chgEnd),
+    ];
+  }
 
   private async _fetchAllUtxos(): Promise<Utxo[]> {
-    const xpub     = this._xpub();
-    const addrMap  = this.wallet.addressMap();
+    const addrs = this._scanWindow();
 
-    const raw = await this.bridge.getXpubUtxos(xpub);
-    const { utxos, unknownAddresses } = parseXpubUtxos(raw, addrMap);
+    const results = await batchedMap(addrs, addr =>
+      this.bridge.esploraGetUtxos(addr.address),
+    );
 
-    // Expand lookahead for any address Blockbook found beyond our current window
-    if (unknownAddresses.length > 0) {
+    const batches: Utxo[][] = [];
+    for (const r of results) {
+      if (!r || r.value.length === 0) continue;
+      batches.push(parseEsploraUtxos(r.value, r.addr));
+
+      // Expand lookahead when UTXOs appear within 3 of the scan edge
       const account = this.wallet.activeAccount();
-      if (account) {
-        // Determine which chain needs expansion by checking address position
-        const externalEdge = account.externalAddresses.length - 1;
-        const changeEdge   = account.changeAddresses.length - 1;
-        // We can't resolve unknown addresses locally — expand both chains conservatively
-        untracked(() => {
-          this.wallet.expandLookahead('external', externalEdge + unknownAddresses.length);
-          this.wallet.expandLookahead('change',   changeEdge   + unknownAddresses.length);
-        });
+      if (!account) continue;
+      const chain = r.addr.isChange ? 'change' : 'external';
+      const edge  = r.addr.isChange
+        ? account.changeAddresses.length - 1
+        : account.externalAddresses.length - 1;
+      if (r.addr.index >= edge - 3) {
+        untracked(() => this.wallet.expandLookahead(chain, r.addr.index));
       }
     }
 
-    return utxos;
+    return mergeUtxos(batches);
   }
 
   private async _fetchMempoolTxs(): Promise<PendingTx[]> {
-    const xpub       = this._xpub();
+    const addrs      = this._scanWindow();
     const ownAddrSet = new Set(this.wallet.addressMap().keys());
 
-    // pageSize=50 captures all recent mempool activity; Blockbook paginates if needed
-    const detail = await this.bridge.getXpubTransactions(xpub, 50);
-    return extractPendingTxs(detail.transactions ?? [], ownAddrSet);
+    // Esplora /txs/mempool returns ONLY unconfirmed txs — no client-side filter needed
+    const results = await batchedMap(addrs, addr =>
+      this.bridge.esploraGetMempoolTxs(addr.address),
+    );
+
+    const allTxs = results
+      .filter((r): r is NonNullable<typeof r> => r !== null)
+      .flatMap(r => r.value);
+
+    return extractEsploraPendingTxs(allTxs, ownAddrSet);
   }
 
-  // ── Manual invalidation (e.g. after broadcast) ────────────────────────────
+  // ── Manual invalidation ───────────────────────────────────────────────────
 
   invalidateAll(): Promise<void> {
     return Promise.all([

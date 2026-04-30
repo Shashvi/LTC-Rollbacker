@@ -22,11 +22,16 @@ export const LITECOIN: Network = {
   wif:        0xb0,
 };
 
-// Public Blockbook REST nodes for LTC mainnet — rotated on any HTTP error.
-// Both are Trezor-operated; xpub-level queries (2 req/cycle) stay well under their rate limit.
+// Blockbook REST nodes — kept for reference / future use but not used for active polling.
 export const LTC_BLOCKBOOK_ENDPOINTS: readonly string[] = [
   'https://ltc1.trezor.io',
   'https://ltc2.trezor.io',
+];
+
+// Esplora (mempool.space-compatible) endpoint for LTC mainnet.
+// litecoinspace.org is a community-run mempool.space fork; no API key required.
+export const LTC_ESPLORA_ENDPOINTS: readonly string[] = [
+  'https://litecoinspace.org',
 ];
 
 // Electrum endpoint kept for broadcasting (most nodes accept it)

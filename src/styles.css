@@ -1,0 +1,138 @@
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  *, *::before, *::after {
+    box-sizing: border-box;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  html, body {
+    @apply bg-terminal-bg text-neon-green font-mono;
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: default;
+  }
+
+  /* CRT scanline overlay */
+  body::after {
+    content: '';
+    position: fixed;
+    inset: 0;
+    background: repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 2px,
+      rgba(0, 0, 0, 0.08) 2px,
+      rgba(0, 0, 0, 0.08) 4px
+    );
+    pointer-events: none;
+    z-index: 9999;
+  }
+
+  ::-webkit-scrollbar        { width: 4px; height: 4px; }
+  ::-webkit-scrollbar-track  { background: #0a0a0f; }
+  ::-webkit-scrollbar-thumb  { background: #1a1a2e; border-radius: 2px; }
+  ::-webkit-scrollbar-thumb:hover { background: #00ff88; }
+
+  ::selection { background: rgba(0, 255, 136, 0.2); color: #00ff88; }
+}
+
+@layer components {
+  /* Glass panel — the primary surface primitive */
+  .glass-panel {
+    @apply bg-terminal-panel border border-terminal-border rounded-sm;
+    backdrop-filter: blur(12px);
+    box-shadow:
+      0 4px 32px rgba(0, 0, 0, 0.6),
+      inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  }
+
+  /* Neon-bordered input */
+  .terminal-input {
+    @apply bg-terminal-bg border border-terminal-muted text-neon-green font-mono text-sm
+           px-3 py-2 rounded-sm outline-none w-full
+           placeholder:text-terminal-ghost
+           focus:border-neon-green focus:shadow-neon-green
+           transition-all duration-150;
+  }
+
+  /* Primary action button */
+  .btn-primary {
+    @apply bg-transparent border border-neon-green text-neon-green font-mono font-medium
+           text-xs tracking-widest uppercase px-4 py-2 rounded-sm
+           hover:bg-neon-green hover:text-terminal-bg
+           active:scale-95
+           transition-all duration-100
+           focus:outline-none focus:shadow-neon-green;
+  }
+
+  /* Destructive / Cancel action button */
+  .btn-danger {
+    @apply bg-transparent border border-neon-red text-neon-red font-mono font-medium
+           text-xs tracking-widest uppercase px-4 py-2 rounded-sm
+           hover:bg-neon-red hover:text-terminal-bg
+           active:scale-95
+           transition-all duration-100
+           focus:outline-none focus:shadow-neon-red;
+  }
+
+  /* Muted secondary button */
+  .btn-ghost {
+    @apply bg-transparent border border-terminal-muted text-terminal-ghost font-mono
+           text-xs tracking-widest uppercase px-4 py-2 rounded-sm
+           hover:border-terminal-ghost hover:text-neon-green
+           active:scale-95
+           transition-all duration-100
+           focus:outline-none;
+  }
+
+  /* Status badge */
+  .badge-pending {
+    @apply text-neon-amber border border-neon-amber text-xs px-2 py-0.5 rounded-sm font-mono;
+    background: rgba(255, 170, 0, 0.08);
+    box-shadow: 0 0 6px rgba(255, 170, 0, 0.2);
+  }
+
+  .badge-confirmed {
+    @apply text-neon-green border border-neon-green text-xs px-2 py-0.5 rounded-sm font-mono;
+    background: rgba(0, 255, 136, 0.08);
+    box-shadow: 0 0 6px rgba(0, 255, 136, 0.2);
+  }
+
+  .badge-rbf {
+    @apply text-neon-cyan border border-neon-cyan text-xs px-2 py-0.5 rounded-sm font-mono;
+    background: rgba(0, 212, 255, 0.08);
+  }
+
+  /* Monospaced data row */
+  .data-row {
+    @apply flex items-center justify-between py-2 px-3
+           border-b border-terminal-border last:border-b-0
+           hover:bg-terminal-muted transition-colors duration-100;
+  }
+
+  /* Blinking cursor */
+  .cursor::after {
+    content: '\2588';
+    @apply animate-cursor-blink text-neon-green;
+  }
+}
+
+@layer utilities {
+  .text-neon-glow-green { text-shadow: 0 0 8px #00ff88, 0 0 20px rgba(0,255,136,0.4); }
+  .text-neon-glow-cyan  { text-shadow: 0 0 8px #00d4ff, 0 0 20px rgba(0,212,255,0.4); }
+  .text-neon-glow-amber { text-shadow: 0 0 8px #ffaa00, 0 0 20px rgba(255,170,0,0.4); }
+  .text-neon-glow-red   { text-shadow: 0 0 8px #ff3355, 0 0 20px rgba(255,51,85,0.4); }
+
+  @keyframes neon-pulse {
+    0%, 100% { border-color: rgba(0, 255, 136, 0.4); }
+    50%       { border-color: rgba(0, 255, 136, 1); box-shadow: 0 0 12px rgba(0, 255, 136, 0.4); }
+  }
+}
